@@ -11,6 +11,7 @@ import com.google.android.gms.location.LocationServices
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -255,7 +256,8 @@ fun APSRTCApp() {
                 JourneyResultsScreen(Modifier.padding(padding), origin, destination, routeResults, selectedGtfsRouteType, selectedTimeWindow,
                     { selectedGtfsRouteType = it }, { selectedTimeWindow = it }, favorites,
                     { id -> favorites = repo.toggleFavorite(id) },
-                    { journey -> selectedJourney = journey; serviceDetailPage = true })
+                    { journey -> selectedJourney = journey; serviceDetailPage = true },
+                    { showRouteFilters = true })
             } else when (tab) {
                 0 -> SearchScreen(
                     Modifier.padding(padding), telugu, loading, staticError, stops, originText, destinationText,
@@ -296,34 +298,46 @@ fun APSRTCApp() {
             }
         }
         if (showRouteFilters && resultsPage && !serviceDetailPage) {
-            // Keep APSRTC service categories visible even when a particular route name is missing from this GTFS result.
-            val availableTypes = listOf(
+            val categoryOrder = listOf(
                 "Garuda Plus", "Garuda", "Indra", "Amaravathi", "Vennela",
                 "Super Luxury", "Ultra Palle Velugu", "Palle Velugu",
                 "Ultra Deluxe", "Deluxe", "Metro Express", "Express",
                 "Semi Luxury", "City Ordinary", "AC Service", "Other"
             )
+            val availableTypes = categoryOrder.filter { type -> routeResults.any { apsrtcServiceClass(it.route) == type } }
+            val timeWindows = listOf(
+                "All times", "00:00–04:00", "04:00–08:00", "08:00–12:00",
+                "12:00–16:00", "16:00–20:00", "20:00–24:00"
+            )
             AlertDialog(
                 onDismissRequest = { showRouteFilters = false },
                 title = { Text(if (telugu) "బస్సు ఫిల్టర్లు" else "Filter services") },
                 text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Filter by APSRTC service names found in the route feed.", style = MaterialTheme.typography.bodySmall)
-                        FilterChip(selected = selectedGtfsRouteType == null, onClick = { selectedGtfsRouteType = null }, label = { Text("All services (${routeResults.size})") })
+                    Column(
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 520.dp).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text("Choose categories present in this search. Counts reflect matching scheduled trips.", style = MaterialTheme.typography.bodySmall)
+                        FilterChip(selected = selectedGtfsRouteType == null, onClick = { selectedGtfsRouteType = null }, label = { Text("All categories • ${routeResults.size}") })
                         availableTypes.forEach { type ->
-                            FilterChip(selected = selectedGtfsRouteType == type, onClick = { selectedGtfsRouteType = type }, label = { Text("$type • ${routeResults.count { apsrtcServiceClass(it.route) == type }}") })
+                            val count = routeResults.count { apsrtcServiceClass(it.route) == type }
+                            FilterChip(
+                                selected = selectedGtfsRouteType == type,
+                                onClick = { selectedGtfsRouteType = if (selectedGtfsRouteType == type) null else type },
+                                label = { Text("$type • $count") }
+                            )
                         }
                         Divider()
                         Text("Departure time", fontWeight = FontWeight.SemiBold)
-                        listOf("All times", "00:00–06:00", "06:00–12:00", "12:00–18:00", "18:00–24:00").forEach { window ->
+                        timeWindows.forEach { window ->
                             val value = if (window == "All times") null else window
                             FilterChip(selected = selectedTimeWindow == value, onClick = { selectedTimeWindow = value }, label = { Text(window) })
                         }
-                        Text("Categories are detected only from APSRTC keywords present in route names. Unmatched routes appear under Other.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("Categories are inferred from APSRTC keywords in route names. GTFS route_type alone does not identify APSRTC service classes.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 },
-                confirmButton = { TextButton(onClick = { showRouteFilters = false }) { Text("Done") } },
-                dismissButton = { TextButton(onClick = { selectedGtfsRouteType = null; selectedTimeWindow = null }) { Text("Clear") } }
+                confirmButton = { TextButton(onClick = { showRouteFilters = false }) { Text("Apply filters") } },
+                dismissButton = { TextButton(onClick = { selectedGtfsRouteType = null; selectedTimeWindow = null }) { Text("Clear all") } }
             )
         }
         if (updateDialogVisible) {
@@ -437,24 +451,30 @@ fun SearchScreen(
 fun JourneyResultsScreen(
     modifier: Modifier, origin: Stop?, destination: Stop?, results: List<JourneyOption>,
     selectedRouteType: String?, selectedTimeWindow: String?, onRouteTypeChange: (String?) -> Unit, onTimeWindowChange: (String?) -> Unit, favorites: Set<String>, toggleFavorite: (String) -> Unit,
-    onSelectService: (JourneyOption) -> Unit
+    onSelectService: (JourneyOption) -> Unit,
+    onShowFilters: () -> Unit
 ) {
-    var departureSort by remember { mutableStateOf("Earliest first") }
+    var departureSort by remember { mutableStateOf("Earliest departure") }
     val filtered = results.filter { journey ->
         val typeMatch = selectedRouteType == null || apsrtcServiceClass(journey.route) == selectedRouteType
-        val hour = (((journey.departureMinutes % 1440) + 1440) % 1440) / 60
+        val minuteOfDay = ((journey.departureMinutes % 1440) + 1440) % 1440
         val timeMatch = when (selectedTimeWindow) {
-            "00:00–06:00" -> hour in 0..5
-            "06:00–12:00" -> hour in 6..11
-            "12:00–18:00" -> hour in 12..17
-            "18:00–24:00" -> hour in 18..23
+            "00:00–04:00" -> minuteOfDay in 0 until 4 * 60
+            "04:00–08:00" -> minuteOfDay in 4 * 60 until 8 * 60
+            "08:00–12:00" -> minuteOfDay in 8 * 60 until 12 * 60
+            "12:00–16:00" -> minuteOfDay in 12 * 60 until 16 * 60
+            "16:00–20:00" -> minuteOfDay in 16 * 60 until 20 * 60
+            "20:00–24:00" -> minuteOfDay in 20 * 60 until 24 * 60
             else -> true
         }
         typeMatch && timeMatch
     }.let { matches ->
         when (departureSort) {
-            "Latest first" -> matches.sortedByDescending { it.departureMinutes }
-            "Shortest trip" -> matches.sortedBy { it.durationMinutes }
+            "Latest departure" -> matches.sortedByDescending { it.departureMinutes }
+            "Shortest journey" -> matches.sortedWith(compareBy<JourneyOption> { it.durationMinutes }.thenBy { it.departureMinutes })
+            "Longest journey" -> matches.sortedWith(compareByDescending<JourneyOption> { it.durationMinutes }.thenBy { it.departureMinutes })
+            "Latest arrival" -> matches.sortedByDescending { it.arrivalMinutes }
+            "Service category" -> matches.sortedWith(compareBy<JourneyOption> { apsrtcServiceClass(it.route) }.thenBy { it.departureMinutes })
             else -> matches.sortedBy { it.departureMinutes }
         }
     }
@@ -467,12 +487,30 @@ fun JourneyResultsScreen(
                     Text("${filtered.size} of ${results.size} scheduled trips • GTFS timetable", style = MaterialTheme.typography.bodySmall)
                 }
             }
+            Text("Sort buses", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
-                Text("Sort:", style = MaterialTheme.typography.labelMedium)
-                Spacer(Modifier.width(6.dp))
-                listOf("Earliest first", "Latest first", "Shortest trip").forEach { option ->
-                    FilterChip(selected = departureSort == option, onClick = { departureSort = option },
-                        label = { Text(option) }, modifier = Modifier.padding(end = 6.dp))
+                listOf("Earliest departure", "Latest departure", "Shortest journey", "Longest journey", "Latest arrival", "Service category").forEach { option ->
+                    FilterChip(
+                        selected = departureSort == option,
+                        onClick = { departureSort = option },
+                        label = { Text(option) },
+                        modifier = Modifier.padding(end = 6.dp)
+                    )
+                }
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Refine results", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        listOfNotNull(selectedRouteType, selectedTimeWindow).joinToString(" • ").ifBlank { "All categories • All departure times" },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                OutlinedButton(onClick = onShowFilters) {
+                    Icon(Icons.Default.FilterList, null)
+                    Spacer(Modifier.width(6.dp))
+                    Text("Filters")
                 }
             }
         }
