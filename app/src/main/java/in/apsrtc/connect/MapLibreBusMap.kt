@@ -52,7 +52,10 @@ import org.maplibre.android.maps.MapLibreMap
 import org.maplibre.android.maps.MapView
 import org.maplibre.android.maps.Style
 
-private const val APSRTC_MAP_STYLE = "https://tiles.openfreemap.org/styles/liberty"
+private val APSRTC_MAP_STYLES = listOf(
+    "https://tiles.openfreemap.org/styles/liberty",
+    "https://basemaps.cartocdn.com/gl/voyager-gl-style/style.json"
+)
 
 @Composable
 fun MapLibreBusMap(
@@ -71,6 +74,33 @@ fun MapLibreBusMap(
     var mapReady by remember { mutableStateOf(false) }
     var mapError by remember { mutableStateOf(false) }
     var retryCount by remember { mutableStateOf(0) }
+    var activeStyleIndex by remember { mutableStateOf(0) }
+
+    // Keep tile/style recovery local to MapLibre. This never touches TransitRepository
+    // or the independently refreshed APSRTC realtime feeds.
+    fun loadMapStyle(targetMap: MapLibreMap, startIndex: Int = 0) {
+        val index = startIndex.coerceIn(0, APSRTC_MAP_STYLES.lastIndex)
+        activeStyleIndex = index
+        mapReady = false
+        mapError = false
+        runCatching {
+            targetMap.setStyle(Style.Builder().fromUri(APSRTC_MAP_STYLES[index])) {
+                mapReady = true
+                mapError = false
+                initialCameraSet = false
+                lastCameraSelection = null
+                android.util.Log.i("APSRTC.Map", "Loaded map style: ${APSRTC_MAP_STYLES[index]}")
+            }
+        }.onFailure { error ->
+            android.util.Log.e("APSRTC.Map", "Could not start map style ${APSRTC_MAP_STYLES[index]}", error)
+            if (index < APSRTC_MAP_STYLES.lastIndex) {
+                loadMapStyle(targetMap, index + 1)
+            } else {
+                mapReady = false
+                mapError = true
+            }
+        }
+    }
     var initialCameraSet by remember { mutableStateOf(false) }
     var lastCameraSelection by remember { mutableStateOf<String?>(null) }
     val latestBuses by rememberUpdatedState(buses)
@@ -95,10 +125,16 @@ fun MapLibreBusMap(
                     // The Style callback alone only reports successful completion and cannot
                     // explain why a remote style or its tiles failed to load.
                     addOnDidFailLoadingMapListener { errorMessage ->
-                        mapReady = false
-                        mapError = true
-                        android.util.Log.e("APSRTC.Map", "MapLibre load failure: $errorMessage")
-                        Toast.makeText(ctx, "Map loading failed: ${errorMessage.take(110)}", Toast.LENGTH_LONG).show()
+                        android.util.Log.e("APSRTC.Map", "MapLibre style/tile failure: $errorMessage")
+                        val currentMap = map
+                        if (currentMap != null && activeStyleIndex < APSRTC_MAP_STYLES.lastIndex) {
+                            // Automatically move to the independent fallback style.
+                            loadMapStyle(currentMap, activeStyleIndex + 1)
+                        } else {
+                            mapReady = false
+                            mapError = true
+                            Toast.makeText(ctx, "Map tiles unavailable. Retry to reconnect.", Toast.LENGTH_LONG).show()
+                        }
                     }
                     runCatching {
                         getMapAsync { readyMap ->
@@ -107,14 +143,7 @@ fun MapLibreBusMap(
                             readyMap.uiSettings.setLogoEnabled(true)
                             readyMap.setTileCacheEnabled(true)
                             readyMap.setPrefetchesTiles(true)
-                            runCatching {
-                                readyMap.setStyle(Style.Builder().fromUri(APSRTC_MAP_STYLE)) {
-                                    mapReady = true
-                                    mapError = false
-                                }
-                            }.onFailure {
-                                mapError = true
-                            }
+                            loadMapStyle(readyMap, 0)
                         }
                     }.onFailure {
                         mapError = true
@@ -178,37 +207,15 @@ fun MapLibreBusMap(
                         mapReady = false
                         retryCount++
                         Toast.makeText(context, "Retrying map tiles…", Toast.LENGTH_SHORT).show()
+                        activeStyleIndex = 0
                         val currentMap = map
                         if (currentMap != null) {
-                            runCatching {
-                                currentMap.setStyle(Style.Builder().fromUri(APSRTC_MAP_STYLE)) {
-                                    mapReady = true
-                                    mapError = false
-                                    initialCameraSet = false
-                                    lastCameraSelection = null
-                                }
-                            }.onFailure {
-                                android.util.Log.e("APSRTC.Map", "Retry could not start", it)
-                                mapReady = false
-                                mapError = true
-                            }
+                            loadMapStyle(currentMap, 0)
                         } else {
                             mapView?.getMapAsync { retryMap ->
                                 map = retryMap
-                                runCatching {
-                                    retryMap.setStyle(Style.Builder().fromUri(APSRTC_MAP_STYLE)) {
-                                        mapReady = true
-                                        mapError = false
-                                        initialCameraSet = false
-                                        lastCameraSelection = null
-                                    }
-                                }.onFailure {
-                                    android.util.Log.e("APSRTC.Map", "Retry style load failed", it)
-                                    mapReady = false
-                                    mapError = true
-                                }
+                                loadMapStyle(retryMap, 0)
                             } ?: run { mapError = true }
-                        }
                     }) { Text("Retry map") }
                 }
             }
