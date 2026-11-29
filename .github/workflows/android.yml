@@ -42,6 +42,22 @@ jobs:
           fi
       - name: Build debug APK
         run: gradle assembleDebug
+      - name: Verify APK package, version, and signature
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+          test -s "$APK"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose "$APK"
+          BADGING="$("$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$APK" | head -n 1)"
+          echo "$BADGING"
+          grep -q "name='in.apsrtc.connect'" <<< "$BADGING"
+          VERSION_CODE="$(sed -n "s/.*versionCode='\\([^']*\\)'.*/\\1/p" <<< "$BADGING")"
+          VERSION_NAME="$(sed -n "s/.*versionName='\\([^']*\\)'.*/\\1/p" <<< "$BADGING")"
+          test -n "$VERSION_CODE"
+          test -n "$VERSION_NAME"
+          test "$VERSION_CODE" -gt 0
+          echo "Verified package in.apsrtc.connect, version $VERSION_NAME ($VERSION_CODE)"
       - name: Prepare one canonical release APK
         run: cp app/build/outputs/apk/debug/app-debug.apk APSRTC-Connect.apk
       - name: Upload APK artifact
