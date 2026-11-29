@@ -3,16 +3,20 @@ name: APSRTC Connect Android APK
 on:
   push:
     paths:
-      - '**'
+      - 'app/**'
+      - 'gradle/**'
+      - 'build.gradle'
+      - 'build.gradle.kts'
+      - 'settings.gradle'
+      - 'settings.gradle.kts'
+      - 'gradle.properties'
+      - 'gradlew'
+      - 'gradlew.bat'
       - '.github/workflows/android.yml'
   workflow_dispatch:
 
 permissions:
   contents: write
-
-concurrency:
-  group: apsrtc-connect-android-build
-  cancel-in-progress: true
 
 jobs:
   build:
