@@ -228,7 +228,7 @@ fun MapLibreBusMap(
             shadowElevation = 2.dp
         ) {
             Text(
-                "© OpenStreetMap contributors • OpenFreeMap",
+                "© OpenStreetMap contributors • OpenFreeMap / CARTO",
                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
                 style = MaterialTheme.typography.labelSmall
             )
