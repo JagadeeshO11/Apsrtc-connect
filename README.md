@@ -37,6 +37,6 @@ Open Actions → Build APSRTC Connect APK → Run workflow. The generated debug 
 
 ## Notes
 - Nearby stops request Android location permission and sort GTFS stops by distance from the device's last known location.
-- The map uses MapLibre Native (OpenGL ES) with the no-key OpenFreeMap Liberty style and OpenStreetMap data. Map tiles are supplied by a community-hosted service, so availability and usage policies apply; no Google Maps key or paid map subscription is used.
+- The map uses MapLibre Native (OpenGL ES), preferring the no-key OpenFreeMap Liberty style and automatically falling back to CARTO Voyager if style/tile loading fails or times out. Map rendering recovery is independent of the APSRTC realtime feeds; bus data is not reloaded when a tile provider fails. Both providers have their own availability and usage policies; no Google Maps key or paid map subscription is used.
 - Arrival trip updates are parsed from the GTFS-Realtime JSON mapping and displayed with stop names, expected times and delay when supplied.
 - Feed attribution: reclaim.city and OpenStreetMap contributors. Check source licences before commercial distribution.
