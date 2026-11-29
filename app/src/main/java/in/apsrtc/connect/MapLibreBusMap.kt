@@ -57,6 +57,23 @@ private val APSRTC_MAP_STYLES = listOf(
     "https://basemaps.cartocdn.com/gl/voyager-gl-style/style.json"
 )
 
+// Last-resort, keyless raster map. It avoids remote style JSON, glyph and sprite
+// dependencies, so a style-host problem cannot leave the map permanently blank.
+private val APSRTC_RASTER_FALLBACK_STYLE = """{
+  "version": 8,
+  "sources": {
+    "osm-raster": {
+      "type": "raster",
+      "tiles": ["https://tile.openstreetmap.org/{z}/{x}/{y}.png"],
+      "tileSize": 256,
+      "attribution": "© OpenStreetMap contributors"
+    }
+  },
+  "layers": [
+    {"id": "osm-raster-layer", "type": "raster", "source": "osm-raster", "minzoom": 0, "maxzoom": 19}
+  ]
+}"""
+
 @Composable
 fun MapLibreBusMap(
     modifier: Modifier = Modifier,
@@ -81,21 +98,32 @@ fun MapLibreBusMap(
     // Keep tile/style recovery local to MapLibre. This never touches TransitRepository
     // or the independently refreshed APSRTC realtime feeds.
     fun loadMapStyle(targetMap: MapLibreMap, startIndex: Int = 0) {
-        val index = startIndex.coerceIn(0, APSRTC_MAP_STYLES.lastIndex)
+        val lastProviderIndex = APSRTC_MAP_STYLES.size
+        val index = startIndex.coerceIn(0, lastProviderIndex)
         activeStyleIndex = index
         mapReady = false
         mapError = false
+        val providerName = when (index) {
+            0 -> "OpenFreeMap vector"
+            1 -> "CARTO Voyager vector"
+            else -> "OpenStreetMap raster fallback"
+        }
         runCatching {
-            targetMap.setStyle(Style.Builder().fromUri(APSRTC_MAP_STYLES[index])) {
+            val builder = if (index < APSRTC_MAP_STYLES.size) {
+                Style.Builder().fromUri(APSRTC_MAP_STYLES[index])
+            } else {
+                Style.Builder().fromJson(APSRTC_RASTER_FALLBACK_STYLE)
+            }
+            targetMap.setStyle(builder) {
                 mapReady = true
                 mapError = false
                 initialCameraSet = false
                 lastCameraSelection = null
-                android.util.Log.i("APSRTC.Map", "Loaded map style: ${APSRTC_MAP_STYLES[index]}")
+                android.util.Log.i("APSRTC.Map", "Loaded map provider: $providerName")
             }
         }.onFailure { error ->
-            android.util.Log.e("APSRTC.Map", "Could not start map style ${APSRTC_MAP_STYLES[index]}", error)
-            if (index < APSRTC_MAP_STYLES.lastIndex) {
+            android.util.Log.e("APSRTC.Map", "Could not start map provider: $providerName", error)
+            if (index < lastProviderIndex) {
                 loadMapStyle(targetMap, index + 1)
             } else {
                 mapReady = false
@@ -127,13 +155,14 @@ fun MapLibreBusMap(
                     addOnDidFailLoadingMapListener { errorMessage ->
                         android.util.Log.e("APSRTC.Map", "MapLibre style/tile failure: $errorMessage")
                         val currentMap = map
-                        if (currentMap != null && activeStyleIndex < APSRTC_MAP_STYLES.lastIndex) {
-                            // Automatically move to the independent fallback style.
+                        // MapLibre can report an individual missing tile after the style has
+                        // loaded. Do not tear down a working map for one transient tile error.
+                        // Only advance providers while the initial style is still loading.
+                        if (!mapReady && currentMap != null && activeStyleIndex < APSRTC_MAP_STYLES.size) {
                             loadMapStyle(currentMap, activeStyleIndex + 1)
-                        } else {
-                            mapReady = false
+                        } else if (!mapReady && activeStyleIndex >= APSRTC_MAP_STYLES.size) {
                             mapError = true
-                            Toast.makeText(ctx, "Map tiles unavailable. Retry to reconnect.", Toast.LENGTH_LONG).show()
+                            Toast.makeText(ctx, "Map provider unavailable. Retry to reconnect.", Toast.LENGTH_LONG).show()
                         }
                     }
                     runCatching {
@@ -241,7 +270,7 @@ fun MapLibreBusMap(
             delay(18_000)
             if (!mapReady && !mapError) {
                 val currentMap = map
-                if (currentMap != null && activeStyleIndex < APSRTC_MAP_STYLES.lastIndex) {
+                if (currentMap != null && activeStyleIndex < APSRTC_MAP_STYLES.size) {
                     Toast.makeText(context, "Primary map is slow. Switching map provider…", Toast.LENGTH_LONG).show()
                     loadMapStyle(currentMap, activeStyleIndex + 1)
                 } else {
