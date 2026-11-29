@@ -52,27 +52,51 @@ import org.maplibre.android.maps.MapLibreMap
 import org.maplibre.android.maps.MapView
 import org.maplibre.android.maps.Style
 
-private val APSRTC_MAP_STYLES = listOf(
-    "https://tiles.openfreemap.org/styles/liberty",
-    "https://basemaps.cartocdn.com/gl/voyager-gl-style/style.json"
+private data class MapStyleProvider(
+    val name: String,
+    val styleUrl: String? = null,
+    val styleJson: String? = null,
+    val isOffline: Boolean = false
 )
 
-// Last-resort, keyless raster map. It avoids remote style JSON, glyph and sprite
-// dependencies, so a style-host problem cannot leave the map permanently blank.
-private val APSRTC_RASTER_FALLBACK_STYLE = """{
+private fun rasterStyle(tileUrl: String, attribution: String): String = """
+{
   "version": 8,
   "sources": {
-    "osm-raster": {
+    "base": {
       "type": "raster",
-      "tiles": ["https://tile.openstreetmap.org/{z}/{x}/{y}.png"],
+      "tiles": ["$tileUrl"],
       "tileSize": 256,
-      "attribution": "© OpenStreetMap contributors"
+      "attribution": "$attribution"
     }
   },
   "layers": [
-    {"id": "osm-raster-layer", "type": "raster", "source": "osm-raster", "minzoom": 0, "maxzoom": 19}
+    {"id": "base-raster", "type": "raster", "source": "base", "minzoom": 0, "maxzoom": 19}
   ]
-}"""
+}
+""".trimIndent()
+
+// Try independent hosts and rendering formats. The final local style guarantees
+// that GPS markers and route overlays still render when every tile network is down.
+private val APSRTC_MAP_STYLES = listOf(
+    MapStyleProvider("OpenFreeMap vector", styleUrl = "https://tiles.openfreemap.org/styles/liberty"),
+    MapStyleProvider("CARTO Voyager vector", styleUrl = "https://basemaps.cartocdn.com/gl/voyager-gl-style/style.json"),
+    MapStyleProvider("CARTO raster", styleJson = rasterStyle(
+        "https://a.basemaps.cartocdn.com/light_all/{z}/{x}/{y}.png",
+        "© OpenStreetMap contributors © CARTO"
+    )),
+    MapStyleProvider("OpenStreetMap DE raster", styleJson = rasterStyle(
+        "https://tile.openstreetmap.de/{z}/{x}/{y}.png",
+        "© OpenStreetMap contributors"
+    )),
+    MapStyleProvider("Offline GPS map", styleJson = """{
+      "version": 8,
+      "sources": {},
+      "layers": [
+        {"id": "offline-background", "type": "background", "paint": {"background-color": "#E9EFEC"}}
+      ]
+    }""", isOffline = true)
+)
 
 @Composable
 fun MapLibreBusMap(
@@ -92,42 +116,46 @@ fun MapLibreBusMap(
     var mapError by remember { mutableStateOf(false) }
     var retryCount by remember { mutableStateOf(0) }
     var activeStyleIndex by remember { mutableStateOf(0) }
+    var styleAttempt by remember { mutableStateOf(0) }
+    var offlineFallback by remember { mutableStateOf(false) }
     var initialCameraSet by remember { mutableStateOf(false) }
     var lastCameraSelection by remember { mutableStateOf<String?>(null) }
 
     // Keep tile/style recovery local to MapLibre. This never touches TransitRepository
     // or the independently refreshed APSRTC realtime feeds.
     fun loadMapStyle(targetMap: MapLibreMap, startIndex: Int = 0) {
-        val lastProviderIndex = APSRTC_MAP_STYLES.size
+        val lastProviderIndex = APSRTC_MAP_STYLES.lastIndex
         val index = startIndex.coerceIn(0, lastProviderIndex)
+        val attempt = styleAttempt + 1
+        styleAttempt = attempt
         activeStyleIndex = index
         mapReady = false
         mapError = false
-        val providerName = when (index) {
-            0 -> "OpenFreeMap vector"
-            1 -> "CARTO Voyager vector"
-            else -> "OpenStreetMap raster fallback"
-        }
+        offlineFallback = false
+        val provider = APSRTC_MAP_STYLES[index]
+        android.util.Log.i("APSRTC.Map", "Trying map provider: ${provider.name}")
         runCatching {
-            val builder = if (index < APSRTC_MAP_STYLES.size) {
-                Style.Builder().fromUri(APSRTC_MAP_STYLES[index])
-            } else {
-                Style.Builder().fromJson(APSRTC_RASTER_FALLBACK_STYLE)
-            }
+            val builder = provider.styleUrl?.let { Style.Builder().fromUri(it) }
+                ?: Style.Builder().fromJson(provider.styleJson ?: error("Missing map style"))
             targetMap.setStyle(builder) {
-                mapReady = true
-                mapError = false
-                initialCameraSet = false
-                lastCameraSelection = null
-                android.util.Log.i("APSRTC.Map", "Loaded map provider: $providerName")
+                // Ignore callbacks from providers that timed out and were superseded.
+                if (styleAttempt == attempt) {
+                    mapReady = true
+                    mapError = false
+                    offlineFallback = provider.isOffline
+                    initialCameraSet = false
+                    lastCameraSelection = null
+                    android.util.Log.i("APSRTC.Map", "Loaded map provider: ${provider.name}")
+                    if (provider.isOffline) {
+                        Toast.makeText(context, "Map tiles unavailable. Showing GPS positions without the map background.", Toast.LENGTH_LONG).show()
+                    }
+                }
             }
         }.onFailure { error ->
-            android.util.Log.e("APSRTC.Map", "Could not start map provider: $providerName", error)
-            if (index < lastProviderIndex) {
-                loadMapStyle(targetMap, index + 1)
-            } else {
-                mapReady = false
-                mapError = true
+            android.util.Log.e("APSRTC.Map", "Could not start map provider: ${provider.name}", error)
+            if (styleAttempt == attempt) {
+                if (index < lastProviderIndex) loadMapStyle(targetMap, index + 1)
+                else { mapReady = false; mapError = true }
             }
         }
     }
@@ -158,11 +186,11 @@ fun MapLibreBusMap(
                         // MapLibre can report an individual missing tile after the style has
                         // loaded. Do not tear down a working map for one transient tile error.
                         // Only advance providers while the initial style is still loading.
-                        if (!mapReady && currentMap != null && activeStyleIndex < APSRTC_MAP_STYLES.size) {
+                        if (!mapReady && currentMap != null && activeStyleIndex < APSRTC_MAP_STYLES.lastIndex) {
                             loadMapStyle(currentMap, activeStyleIndex + 1)
-                        } else if (!mapReady && activeStyleIndex >= APSRTC_MAP_STYLES.size) {
+                        } else if (!mapReady && activeStyleIndex == APSRTC_MAP_STYLES.lastIndex) {
                             mapError = true
-                            Toast.makeText(ctx, "Map provider unavailable. Retry to reconnect.", Toast.LENGTH_LONG).show()
+                            Toast.makeText(ctx, "Map could not be initialized. Retry to reconnect.", Toast.LENGTH_LONG).show()
                         }
                     }
                     runCatching {
@@ -225,9 +253,9 @@ fun MapLibreBusMap(
                     modifier = Modifier.padding(18.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Text("Map tiles are not responding", style = MaterialTheme.typography.titleMedium)
+                    Text("Map renderer could not start", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        "Your bus data is still available. Check your connection and retry the map.",
+                        "Live bus data is retained. Retry the map connection.",
                         modifier = Modifier.padding(top = 4.dp, bottom = 10.dp),
                         style = MaterialTheme.typography.bodySmall
                     )
@@ -235,18 +263,38 @@ fun MapLibreBusMap(
                         mapError = false
                         mapReady = false
                         retryCount++
-                        Toast.makeText(context, "Retrying map tiles…", Toast.LENGTH_SHORT).show()
                         activeStyleIndex = 0
                         val currentMap = map
-                        if (currentMap != null) {
-                            loadMapStyle(currentMap, 0)
-                        } else {
-                            mapView?.getMapAsync { retryMap ->
-                                map = retryMap
-                                loadMapStyle(retryMap, 0)
-                            } ?: run { mapError = true }
-                        }
+                        if (currentMap != null) loadMapStyle(currentMap, 0)
+                        else mapView?.getMapAsync { retryMap ->
+                            map = retryMap
+                            loadMapStyle(retryMap, 0)
+                        } ?: run { mapError = true }
                     }) { Text("Retry map") }
+                }
+            }
+        }
+
+        if (offlineFallback && mapReady) {
+            Surface(
+                modifier = Modifier.align(Alignment.TopCenter).padding(8.dp),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+                shape = RoundedCornerShape(12.dp),
+                shadowElevation = 3.dp
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "Showing GPS positions. Map tiles are offline.",
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                    Button(onClick = {
+                        retryCount++
+                        loadMapStyle(map ?: return@Button, 0)
+                    }) { Text("Retry") }
                 }
             }
         }
@@ -265,17 +313,18 @@ fun MapLibreBusMap(
         }
     }
 
-    LaunchedEffect(mapReady, retryCount, activeStyleIndex) {
+    LaunchedEffect(mapReady, mapError, retryCount, activeStyleIndex, styleAttempt) {
         if (!mapReady && !mapError) {
-            delay(18_000)
-            if (!mapReady && !mapError) {
+            val attempt = styleAttempt
+            delay(9_000)
+            if (!mapReady && !mapError && styleAttempt == attempt) {
                 val currentMap = map
-                if (currentMap != null && activeStyleIndex < APSRTC_MAP_STYLES.size) {
-                    Toast.makeText(context, "Primary map is slow. Switching map provider…", Toast.LENGTH_LONG).show()
+                if (currentMap != null && activeStyleIndex < APSRTC_MAP_STYLES.lastIndex) {
+                    Toast.makeText(context, "Switching to another map provider…", Toast.LENGTH_SHORT).show()
                     loadMapStyle(currentMap, activeStyleIndex + 1)
-                } else {
+                } else if (activeStyleIndex == APSRTC_MAP_STYLES.lastIndex) {
                     mapError = true
-                    Toast.makeText(context, "Map is taking too long to load. Retry when connected.", Toast.LENGTH_LONG).show()
+                    Toast.makeText(context, "Map renderer unavailable. Your bus feed is unaffected.", Toast.LENGTH_LONG).show()
                 }
             }
         }
@@ -321,7 +370,12 @@ fun MapLibreBusMap(
         val readyMap = map ?: return@LaunchedEffect
         if (!mapReady) return@LaunchedEffect
 
-        val validBuses = buses.filter { isValidMapPoint(it.lat, it.lon) }
+        val allValidBuses = buses.filter { isValidMapPoint(it.lat, it.lon) }
+        // Rendering thousands of native annotation views at once can stall low-memory
+        // phones. Keep a useful live sample on screen and always retain the selected bus.
+        val validBuses = if (selected != null) {
+            (allValidBuses.filter { it.id == selected.id } + allValidBuses.filter { it.id != selected.id }.take(999))
+        } else allValidBuses.take(1000)
         val validStops = tripStops.filter { isValidMapPoint(it.lat, it.lon) }
         val validEnds = listOfNotNull(origin, destination).filter { isValidMapPoint(it.lat, it.lon) }
 
