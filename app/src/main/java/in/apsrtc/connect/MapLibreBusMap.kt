@@ -1,8 +1,25 @@
 package `in`.apsrtc.connect
 
+import android.widget.Toast
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -17,8 +34,11 @@ import androidx.compose.runtime.setValue
 import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -44,6 +64,7 @@ fun MapLibreBusMap(
     selected: LiveBus?,
     onSelect: (LiveBus?) -> Unit
 ) {
+    val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     var mapView by remember { mutableStateOf<MapView?>(null) }
     var map by remember { mutableStateOf<MapLibreMap?>(null) }
@@ -54,6 +75,13 @@ fun MapLibreBusMap(
     var lastCameraSelection by remember { mutableStateOf<String?>(null) }
     val latestBuses by rememberUpdatedState(buses)
     val latestOnSelect by rememberUpdatedState(onSelect)
+    val pulse = rememberInfiniteTransition(label = "map-skeleton")
+    val skeletonAlpha by pulse.animateFloat(
+        initialValue = 0.34f,
+        targetValue = 0.78f,
+        animationSpec = infiniteRepeatable(tween(850), RepeatMode.Reverse),
+        label = "skeleton-alpha"
+    )
 
     Box(modifier = modifier.fillMaxSize()) {
         AndroidView(
@@ -63,46 +91,100 @@ fun MapLibreBusMap(
                 MapView(ctx).apply {
                     onCreate(null)
                     mapView = this
-                    getMapAsync { readyMap ->
-                        map = readyMap
-                        readyMap.uiSettings.setAttributionEnabled(true)
-                        readyMap.uiSettings.setLogoEnabled(true)
-                        readyMap.setTileCacheEnabled(true)
-                        readyMap.setPrefetchesTiles(true)
-                        readyMap.setStyle(Style.Builder().fromUri(APSRTC_MAP_STYLE)) {
-                            mapReady = true
-                            mapError = false
+                    runCatching {
+                        getMapAsync { readyMap ->
+                            map = readyMap
+                            readyMap.uiSettings.setAttributionEnabled(true)
+                            readyMap.uiSettings.setLogoEnabled(true)
+                            readyMap.setTileCacheEnabled(true)
+                            readyMap.setPrefetchesTiles(true)
+                            runCatching {
+                                readyMap.setStyle(Style.Builder().fromUri(APSRTC_MAP_STYLE)) {
+                                    mapReady = true
+                                    mapError = false
+                                }
+                            }.onFailure {
+                                mapError = true
+                            }
                         }
+                    }.onFailure {
+                        mapError = true
                     }
                 }
             },
             update = { }
         )
-    
+
         if (!mapReady && !mapError) {
-            Surface(
-                modifier = Modifier.align(Alignment.TopCenter).padding(10.dp),
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
-                shape = MaterialTheme.shapes.medium,
-                shadowElevation = 3.dp
+            // Animated placeholder keeps the map area visually stable while the style/tiles load.
+            Box(
+                Modifier.fillMaxSize().background(Color(0xFFE9EFEC)),
+                contentAlignment = Alignment.Center
             ) {
-                Text("Loading map tiles…", modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp), style = MaterialTheme.typography.labelMedium)
+                Column(
+                    Modifier.fillMaxWidth().padding(22.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Surface(
+                        color = Color(0xFFD7E3DE).copy(alpha = skeletonAlpha),
+                        shape = CircleShape,
+                        modifier = Modifier.size(54.dp)
+                    ) {}
+                    Surface(
+                        color = Color(0xFFD7E3DE).copy(alpha = skeletonAlpha),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.fillMaxWidth(0.62f).height(13.dp)
+                    ) {}
+                    Surface(
+                        color = Color(0xFFD7E3DE).copy(alpha = skeletonAlpha * 0.8f),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.fillMaxWidth(0.42f).height(9.dp)
+                    ) {}
+                    Text("Preparing live map…", color = Color(0xFF35534B), style = MaterialTheme.typography.labelLarge)
+                    Text("Loading map style and nearby tiles", color = Color(0xFF587068), style = MaterialTheme.typography.labelSmall)
+                }
             }
         }
+
         if (mapError) {
-            Surface(modifier = Modifier.align(Alignment.Center).padding(16.dp), color = MaterialTheme.colorScheme.surface.copy(alpha = 0.97f), shape = MaterialTheme.shapes.large, shadowElevation = 6.dp) {
-                androidx.compose.foundation.layout.Column(modifier = Modifier.padding(18.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Surface(
+                modifier = Modifier.align(Alignment.Center).padding(16.dp),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.97f),
+                shape = MaterialTheme.shapes.large,
+                shadowElevation = 6.dp
+            ) {
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
                     Text("Map tiles are not responding", style = MaterialTheme.typography.titleMedium)
-                    Text("Check your internet connection and retry.", modifier = Modifier.padding(top = 4.dp, bottom = 10.dp), style = MaterialTheme.typography.bodySmall)
-                    androidx.compose.material3.Button(onClick = {
+                    Text(
+                        "Your bus data is still available. Check your connection and retry the map.",
+                        modifier = Modifier.padding(top = 4.dp, bottom = 10.dp),
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Button(onClick = {
                         mapError = false
                         mapReady = false
                         retryCount++
-                        map?.setStyle(Style.Builder().fromUri(APSRTC_MAP_STYLE)) { mapReady = true; mapError = false }
+                        Toast.makeText(context, "Retrying map tiles…", Toast.LENGTH_SHORT).show()
+                        val currentMap = map
+                        if (currentMap != null) {
+                            runCatching {
+                                currentMap.setStyle(Style.Builder().fromUri(APSRTC_MAP_STYLE)) {
+                                    mapReady = true
+                                    mapError = false
+                                }
+                            }.onFailure { mapError = true }
+                        } else {
+                            mapError = true
+                        }
                     }) { Text("Retry map") }
                 }
             }
         }
+
         Surface(
             modifier = Modifier.align(Alignment.BottomStart).padding(8.dp),
             color = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f),
@@ -119,9 +201,16 @@ fun MapLibreBusMap(
 
     LaunchedEffect(mapReady, retryCount) {
         if (!mapReady) {
-            delay(20_000)
-            if (!mapReady) mapError = true
+            delay(18_000)
+            if (!mapReady && !mapError) {
+                mapError = true
+                Toast.makeText(context, "Map is taking too long to load. Retry when connected.", Toast.LENGTH_LONG).show()
+            }
         }
+    }
+
+    LaunchedEffect(mapReady) {
+        if (mapReady) Toast.makeText(context, "Map ready", Toast.LENGTH_SHORT).show()
     }
 
     DisposableEffect(lifecycleOwner, mapView) {
@@ -139,8 +228,6 @@ fun MapLibreBusMap(
                 }
             }
             lifecycleOwner.lifecycle.addObserver(observer)
-            // MapView may be created after the Activity has entered STARTED/RESUMED.
-            // Synchronize its lifecycle immediately instead of waiting for another event.
             val currentState = lifecycleOwner.lifecycle.currentState
             if (currentState.isAtLeast(Lifecycle.State.STARTED)) view.onStart()
             if (currentState.isAtLeast(Lifecycle.State.RESUMED)) view.onResume()
@@ -204,6 +291,7 @@ fun MapLibreBusMap(
             val bus = busId?.let { id -> latestBuses.firstOrNull { it.id == id } }
             if (bus != null) {
                 latestOnSelect(bus)
+                Toast.makeText(context, "Tracking ${bus.label}", Toast.LENGTH_SHORT).show()
                 true
             } else {
                 false
@@ -222,28 +310,28 @@ fun MapLibreBusMap(
         } else {
             lastCameraSelection = null
             if (!initialCameraSet) {
-            val cameraPoints = (validBuses.map { LatLng(it.lat, it.lon) } +
-                validStops.map { LatLng(it.lat, it.lon) } +
-                validEnds.map { LatLng(it.lat, it.lon) }).distinct()
-            when {
-                cameraPoints.size > 1 -> {
-                    val bounds = LatLngBounds.Builder().apply {
-                        cameraPoints.forEach { include(it) }
-                    }.build()
-                    readyMap.animateCamera(CameraUpdateFactory.newLatLngBounds(bounds, 56), 350)
-                    initialCameraSet = true
+                val cameraPoints = (validBuses.map { LatLng(it.lat, it.lon) } +
+                    validStops.map { LatLng(it.lat, it.lon) } +
+                    validEnds.map { LatLng(it.lat, it.lon) }).distinct()
+                when {
+                    cameraPoints.size > 1 -> {
+                        val bounds = LatLngBounds.Builder().apply {
+                            cameraPoints.forEach { include(it) }
+                        }.build()
+                        readyMap.animateCamera(CameraUpdateFactory.newLatLngBounds(bounds, 56), 350)
+                        initialCameraSet = true
+                    }
+                    cameraPoints.size == 1 -> {
+                        readyMap.animateCamera(CameraUpdateFactory.newLatLngZoom(cameraPoints.first(), 10.0), 350)
+                        initialCameraSet = true
+                    }
+                    else -> {
+                        readyMap.cameraPosition = org.maplibre.android.camera.CameraPosition.Builder()
+                            .target(LatLng(16.5, 80.6))
+                            .zoom(6.2)
+                            .build()
+                    }
                 }
-                cameraPoints.size == 1 -> {
-                    readyMap.animateCamera(CameraUpdateFactory.newLatLngZoom(cameraPoints.first(), 10.0), 350)
-                    initialCameraSet = true
-                }
-                else -> {
-                    readyMap.cameraPosition = org.maplibre.android.camera.CameraPosition.Builder()
-                        .target(LatLng(16.5, 80.6))
-                        .zoom(6.2)
-                        .build()
-                }
-            }
             }
         }
     }
