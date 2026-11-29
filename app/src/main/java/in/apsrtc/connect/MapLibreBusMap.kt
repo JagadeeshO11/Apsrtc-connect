@@ -91,6 +91,15 @@ fun MapLibreBusMap(
                 MapView(ctx).apply {
                     onCreate(null)
                     mapView = this
+                    // MapLibre reports asynchronous style/tile failures through MapView.
+                    // The Style callback alone only reports successful completion and cannot
+                    // explain why a remote style or its tiles failed to load.
+                    addOnDidFailLoadingMapListener { errorMessage ->
+                        mapReady = false
+                        mapError = true
+                        android.util.Log.e("APSRTC.Map", "MapLibre load failure: $errorMessage")
+                        Toast.makeText(ctx, "Map loading failed: ${errorMessage.take(110)}", Toast.LENGTH_LONG).show()
+                    }
                     runCatching {
                         getMapAsync { readyMap ->
                             map = readyMap
@@ -175,10 +184,30 @@ fun MapLibreBusMap(
                                 currentMap.setStyle(Style.Builder().fromUri(APSRTC_MAP_STYLE)) {
                                     mapReady = true
                                     mapError = false
+                                    initialCameraSet = false
+                                    lastCameraSelection = null
                                 }
-                            }.onFailure { mapError = true }
+                            }.onFailure {
+                                android.util.Log.e("APSRTC.Map", "Retry could not start", it)
+                                mapReady = false
+                                mapError = true
+                            }
                         } else {
-                            mapError = true
+                            mapView?.getMapAsync { retryMap ->
+                                map = retryMap
+                                runCatching {
+                                    retryMap.setStyle(Style.Builder().fromUri(APSRTC_MAP_STYLE)) {
+                                        mapReady = true
+                                        mapError = false
+                                        initialCameraSet = false
+                                        lastCameraSelection = null
+                                    }
+                                }.onFailure {
+                                    android.util.Log.e("APSRTC.Map", "Retry style load failed", it)
+                                    mapReady = false
+                                    mapError = true
+                                }
+                            } ?: run { mapError = true }
                         }
                     }) { Text("Retry map") }
                 }
