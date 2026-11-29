@@ -235,12 +235,18 @@ fun MapLibreBusMap(
         }
     }
 
-    LaunchedEffect(mapReady, retryCount) {
-        if (!mapReady) {
+    LaunchedEffect(mapReady, retryCount, activeStyleIndex) {
+        if (!mapReady && !mapError) {
             delay(18_000)
             if (!mapReady && !mapError) {
-                mapError = true
-                Toast.makeText(context, "Map is taking too long to load. Retry when connected.", Toast.LENGTH_LONG).show()
+                val currentMap = map
+                if (currentMap != null && activeStyleIndex < APSRTC_MAP_STYLES.lastIndex) {
+                    Toast.makeText(context, "Primary map is slow. Switching map provider…", Toast.LENGTH_LONG).show()
+                    loadMapStyle(currentMap, activeStyleIndex + 1)
+                } else {
+                    mapError = true
+                    Toast.makeText(context, "Map is taking too long to load. Retry when connected.", Toast.LENGTH_LONG).show()
+                }
             }
         }
     }
