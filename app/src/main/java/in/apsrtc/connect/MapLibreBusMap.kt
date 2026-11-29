@@ -216,6 +216,7 @@ fun MapLibreBusMap(
                                 map = retryMap
                                 loadMapStyle(retryMap, 0)
                             } ?: run { mapError = true }
+                        }
                     }) { Text("Retry map") }
                 }
             }
