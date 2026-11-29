@@ -75,6 +75,8 @@ fun MapLibreBusMap(
     var mapError by remember { mutableStateOf(false) }
     var retryCount by remember { mutableStateOf(0) }
     var activeStyleIndex by remember { mutableStateOf(0) }
+    var initialCameraSet by remember { mutableStateOf(false) }
+    var lastCameraSelection by remember { mutableStateOf<String?>(null) }
 
     // Keep tile/style recovery local to MapLibre. This never touches TransitRepository
     // or the independently refreshed APSRTC realtime feeds.
@@ -101,8 +103,6 @@ fun MapLibreBusMap(
             }
         }
     }
-    var initialCameraSet by remember { mutableStateOf(false) }
-    var lastCameraSelection by remember { mutableStateOf<String?>(null) }
     val latestBuses by rememberUpdatedState(buses)
     val latestOnSelect by rememberUpdatedState(onSelect)
     val pulse = rememberInfiniteTransition(label = "map-skeleton")
